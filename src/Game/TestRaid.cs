@@ -18,7 +18,13 @@ static class TestRaid
 
     internal static void Run(World world, PopulationSystem pop, PopulationData data, TestRaidCommand t)
     {
-        int player = world.Player.Faction;
+        var callerClan = ClanOwnership.CallerClan(world, t);
+        if (callerClan is null || callerClan.Dissolved)
+        {
+            RaidCommanderMod.LogError($"test raid: could not resolve an active player clan for seat {t.Seat}.");
+            return;
+        }
+        int player = callerClan.Index;
         PlayerTown? town = null;
         float best = float.MaxValue;
         foreach (var x in world.Buildings.Towns)
@@ -27,7 +33,7 @@ static class TestRaid
             float d = Vector2.DistanceSquared(new Vector2(x.Position.X, x.Position.Z), new Vector2(t.At.X, t.At.Z));
             if (d < best) (town, best) = (x, d);
         }
-        if (town is null) { Report(world, "Raid Commander test: you have no base to raid."); return; }
+        if (town is null) { Report(world, callerClan, "Raid Commander test: you have no base to raid."); return; }
         string want = t.Faction.Trim();
         var relations = data.Relations;
         bool known(int f) => relations.Contains(f) && relations.Contains(player);
@@ -45,15 +51,15 @@ static class TestRaid
                     if (pop.CampaignOf(k.Id) is not { IsHostile: true, Key: CampaignKey.AssaultTown } c) continue;
                     string result = Hooks.Start(pop, world, m, c, CampaignTown.OfPlayer(town.Number)) ?? "no start hook";
                     RaidCommanderMod.Log($"test raid: {data.Factions[f].Name}, {c.DisplayName} against {town.Name}: {result}");
-                    if (result == "Started") { Report(world, $"Raid Commander test: {c.DisplayName} sent against {town.Name}."); return; }
+                    if (result == "Started") { Report(world, callerClan, $"Raid Commander test: {c.DisplayName} sent against {town.Name}."); return; }
                 }
             }
-        Report(world, $"Raid Commander test: no faction{(want.Length > 0 ? $" named like '{want}'" : "")} could start a raid now (busy, too weak, or none raids you).");
+        Report(world, callerClan, $"Raid Commander test: no faction{(want.Length > 0 ? $" named like '{want}'" : "")} could start a raid now (busy, too weak, or none raids you).");
     }
 
-    static void Report(World world, string line)
+    static void Report(World world, Meitou.Simulation.Player.PlayerFaction clan, string line)
     {
         Last = line;
-        world.Post(line);
+        ClanOwnership.PostToClan(world, clan, line);
     }
 }

@@ -33,15 +33,22 @@ static class Protection
         // A raid that won (overrun, or the game's own early win over your downed people) keeps the area protected while it is still about (the game
         // keeps an ended raid 3 hours): its captives are being lifted there. Before 1.1 a win the game ended itself kept it for one hour only.
         var areas = commanders.Where(c => (c.Fighting || c.Won) && c.BaseRadius > 0 || c.ReleasedAt >= 0 && now - c.ReleasedAt < 1 && c.BaseRadius > 0)
-            .Select(c => (c.BaseCentre, R: Geometry.ProtectedRadius(c.BaseRadius, c.HasMuster ? Vector2.Distance(c.Muster, c.BaseCentre) : 0))).ToList();
+            .Select(c =>
+            {
+                int faction = ClanOwnership.TargetFaction(world, c);
+                return (c.BaseCentre, R: Geometry.ProtectedRadius(c.BaseRadius, c.HasMuster ? Vector2.Distance(c.Muster, c.BaseCentre) : 0),
+                    Faction: faction, Clan: faction >= 0 ? world.Players.Of(faction) : null);
+            }).ToList();
         var table = world.Characters;
         var set = new HashSet<MedicalState>(ReferenceEqualityComparer.Instance);
         for (int i = 0; i < table.HighWater; i++)
         {
             if (!table.Next[i].Alive || table.Cold(i) is not { IsPlayer: true, Medical: { } med } c) continue;
+            if (ClanOwnership.PlayerClanOf(world, c) is null) continue;
             var at = table.Next[i].Position;
             var flat = new Vector2(at.X, at.Z);
-            bool inFight = areas.Exists(a => Vector2.DistanceSquared(flat, a.BaseCentre) <= a.R * a.R);
+            bool inFight = areas.Exists(a => ClanOwnership.BelongsToClan(c, a.Clan, a.Faction)
+                && Vector2.DistanceSquared(flat, a.BaseCentre) <= a.R * a.R);
             bool carried = !c.CarriedBy.IsNone && table.TryResolveNext(c.CarriedBy, out int k) && table.Cold(k) is { IsPlayer: false };
             if (inFight || carried || c.Kidnapped) set.Add(med);
         }

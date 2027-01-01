@@ -43,6 +43,8 @@ public sealed class Commander
 
     // ---- found again each think (not saved) ----
     internal CampaignInstance? Instance { get; set; }
+    /// <summary>The player clan owning the target base (-1: unknown until looked up from <see cref="TargetTown"/> or <see cref="Instance"/>).</summary>
+    internal int TargetFaction { get; set; } = -1;
     internal Vector2 BaseCentre { get; set; }
     internal float BaseRadius { get; set; }
     internal Vector2 Parley { get; set; }

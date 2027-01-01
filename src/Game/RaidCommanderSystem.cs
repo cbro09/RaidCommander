@@ -55,21 +55,25 @@ public sealed class RaidCommanderSystem(PopulationSystem pop, LockSystem? locks,
         {
             AdoptSaved();
             foreach (var c in commanders.Values)
-                if (c.BaseRadius <= 0 && world.Buildings.FindTown(c.TargetTown) is { } town)
-                    (c.BaseCentre, c.BaseRadius) = (new System.Numerics.Vector2(town.Position.X, town.Position.Z), town.Radius);
+                if (c.TargetTown > 0 && world.Buildings.FindTown(c.TargetTown) is { } town)
+                {
+                    if (c.BaseRadius <= 0) (c.BaseCentre, c.BaseRadius) = (new System.Numerics.Vector2(town.Position.X, town.Position.Z), town.Radius);
+                    c.TargetFaction = town.Owner;
+                }
             Protection.Refresh(world, commanders.Values, options);
         }
         foreach (var c in commands)
             if (c is TestRaidCommand t) TestRaid.Run(world, pop, data, t);
     }
 
-    /// <summary>A landed hit by one of the player's characters on someone of a raid: noted for the next think (own state only).</summary>
+    /// <summary>A landed hit by one of the raided clan's characters on someone of a raid: noted for the next think (own state only).</summary>
     public void HitResolved(World world, in CombatHit h)
     {
         var table = world.Characters;
-        if (!table.TryResolveNext(h.Attacker, out int a) || table.Cold(a) is not { IsPlayer: true }) return;
+        if (!table.TryResolveNext(h.Attacker, out int a) || table.Cold(a) is not { IsPlayer: true } attacker) return;
         if (!table.TryResolveNext(h.Victim, out int v) || table.Cold(v) is not { SquadId: >= 0 } victim) return;
-        if (world.Squads.Find(victim.SquadId) is { PlatoonId: >= 0 } squad && world.Platoons.Find(squad.PlatoonId)?.Campaign is { Phase: 0 } inst)
+        if (world.Squads.Find(victim.SquadId) is { PlatoonId: >= 0 } squad && world.Platoons.Find(squad.PlatoonId)?.Campaign is { Phase: 0 } inst
+            && inst.Target.PlayerTown > 0 && ClanOwnership.BelongsToClan(world, attacker, ClanOwnership.TargetFaction(world, inst)))
             hit.Add((inst.Faction, inst.Id));
     }
 
@@ -124,32 +128,34 @@ public sealed class RaidCommanderSystem(PopulationSystem pop, LockSystem? locks,
 
     void Think(World world)
     {
-        int player = world.Player.Faction;
-        if (player < 0) return;
         AdoptSaved();
         var live = new HashSet<(int, int)>();
         foreach (var m in pop.Wars)
             foreach (var inst in m.Actives)
             {
-                if (inst.Enemy != player || inst.Target.PlayerTown <= 0) continue;
-                if (pop.CampaignOf(inst.CampaignId) is not { IsHostile: true, Key: CampaignKey.AssaultTown } c) continue;
+                if (inst.Target.PlayerTown <= 0) continue;
+                int targetFaction = ClanOwnership.TargetFaction(world, inst);
                 var key = (inst.Faction, inst.Id);
                 bool known = commanders.TryGetValue(key, out var cmd);
-                // A raid handed back because its base was gone, and since sent on by the game to another of the player's bases, is taken up again.
+                if (!ClanOwnership.IsValidTargetClan(world, targetFaction, requireActive: !known)) continue;
+                if (pop.CampaignOf(inst.CampaignId) is not { IsHostile: true, Key: CampaignKey.AssaultTown } c) continue;
+                // A raid handed back because its base was gone, and since sent on by the game to another base of a player clan, is taken up again.
                 bool resent = known && cmd!.Reason == EndReason.TargetLost && cmd.Stage == Stage.Released && inst.Target.PlayerTown != cmd.TargetTown
                     && world.Buildings.FindTown(inst.Target.PlayerTown) is not null;
                 if (!known || resent)
                 {
                     if (inst.Phase == 2 || !options.Enabled) continue;
+                    if (resent && !ClanOwnership.IsValidTargetClan(world, targetFaction, requireActive: true)) continue;
                     double now = world.GameHours;
                     cmd = new Commander { Faction = inst.Faction, InstanceId = inst.Id, CampaignId = inst.CampaignId, StageSince = now, CommandStart = -1,
-                        Stage = inst.Phase == 1 && !resent ? Stage.Assess : Stage.March, TargetTown = inst.Target.PlayerTown };
+                        Stage = inst.Phase == 1 && !resent ? Stage.Assess : Stage.March, TargetTown = inst.Target.PlayerTown, TargetFaction = targetFaction };
                     commanders[key] = cmd;
                     lastLooks.Remove(key);
-                    if (resent) RaidCommanderMod.Log($"{c.DisplayName}: sent on to a base of yours again; commanded from March");
+                    if (resent) RaidCommanderMod.Log($"{c.DisplayName}: sent on to a base again; commanded from March");
                 }
                 live.Add(key);
                 cmd!.Instance = inst;
+                cmd.TargetFaction = targetFaction;
                 if (hit.Contains(key)) cmd.Woken = true;
                 if (cmd.Reason == EndReason.Fault) continue;
                 try { Step(world, inst, c, cmd); }
@@ -170,11 +176,12 @@ public sealed class RaidCommanderSystem(PopulationSystem pop, LockSystem? locks,
     void Step(World world, CampaignInstance inst, CampaignData c, Commander cmd)
     {
         var key = (inst.Faction, inst.Id);
-        // The game sends a raid on to another of the player's bases when nobody of theirs is left in this one (its redirect): plan again for the new one.
+        // The game sends a raid on to another base when nobody of the raided clan is left in this one (its redirect): plan again for the new one.
         if (!cmd.Ended && cmd.TargetTown != inst.Target.PlayerTown)
         {
             if (cmd.TargetTown > 0) Replan(world, inst, c, cmd, key);
             cmd.TargetTown = inst.Target.PlayerTown;
+            cmd.TargetFaction = ClanOwnership.TargetFaction(world, inst);
         }
         if (Reader.Read(world, pop, locks, inst, c, cmd, options) is not { } look)
         {
@@ -192,7 +199,7 @@ public sealed class RaidCommanderSystem(PopulationSystem pop, LockSystem? locks,
         cmd.Woken = false;
         var v = look.View;
         int morale = 100 - (int)MathF.Round(Morale.LossShare(v.MenStart, v.MenUp, v.LeaderDown) * 100);
-        cmd.Status = $"{c.DisplayName} -> {look.Town}: {cmd.Stage}{(cmd.Reason != EndReason.None ? $" ({cmd.Reason})" : "")}{Clock(cmd, v.Now, options)}, "
+        cmd.Status = $"{ClanOwnership.ClanPrefix(world, cmd)}{c.DisplayName} -> {look.Town}: {cmd.Stage}{(cmd.Reason != EndReason.None ? $" ({cmd.Reason})" : "")}{Clock(cmd, v.Now, options)}, "
             + $"{v.MenUp}/{v.MenStart} standing, morale {morale}%, way in {cmd.Way}{(v.RaidersInside > 0 ? $" ({v.RaidersInside} inside)" : "")}, "
             + $"weather {(v.BadWeatherHere || v.BadWeatherAhead ? cmd.Weather : "fine")}, defenders {v.DefendersUp}";
         lastLooks[key] = look;
@@ -238,7 +245,7 @@ public sealed class RaidCommanderSystem(PopulationSystem pop, LockSystem? locks,
         cmd.Stage = Stage.Released;
         cmd.Reason = EndReason.TargetLost;
         cmd.StageSince = cmd.ReleasedAt = world.GameHours;
-        cmd.Status = $"{c.DisplayName} -> {TownName(world, cmd.TargetTown)}: Released (TargetLost)";
+        cmd.Status = $"{ClanOwnership.ClanPrefix(world, cmd)}{c.DisplayName} -> {TownName(world, cmd.TargetTown)}: Released (TargetLost)";
         lastLooks.Remove(key);
         RaidCommanderMod.Log($"{c.DisplayName}: its target base {TownName(world, cmd.TargetTown)} is gone: {was} -> Released, TargetLost");
     }

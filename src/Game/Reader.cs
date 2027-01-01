@@ -108,12 +108,16 @@ static class Reader
         var kind = badHere ? kindHere : badAhead ? kindAhead : WeatherAffecting.None;
         if (kind != WeatherAffecting.None) cmd.Weather = Words.Weather(kind);
 
-        // Defenders: the player's characters inside the base, and where the standing ones are (the way in is measured to them).
+        // Defenders: the raided clan's characters inside the base, and where the standing ones are (the way in is measured to them).
+        int targetFaction = town.Owner >= 0 ? town.Owner : inst.Enemy;
+        cmd.TargetFaction = targetFaction;
+        var targetClan = world.Players.Of(targetFaction);
         int defendersUp = 0, defendersDown = 0;
         var standing = new List<Vector3>();
         for (int i = 0; i < table.HighWater; i++)
         {
             if (!table.Next[i].Alive || table.Cold(i) is not { IsPlayer: true } pc) continue;
+            if (!ClanOwnership.BelongsToClan(pc, targetClan, targetFaction)) continue;
             var at = table.Next[i].Position;
             if (Vector2.DistanceSquared(new Vector2(at.X, at.Z), centre) > radius * radius) continue;
             if (pc.Medical is { Incapacitated: true } || !pc.CarriedBy.IsNone || pc.IsImprisoned) { defendersDown++; continue; }

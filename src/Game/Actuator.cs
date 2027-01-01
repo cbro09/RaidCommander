@@ -25,11 +25,12 @@ static class Actuator
             StopBreach(world, look);
         }
         var v = look.View;
+        var targetClan = ClanOwnership.TargetClan(world, inst);
         if (cmd.Woken && from is Stage.March or Stage.WeatherWait or Stage.Muster or Stage.Herald && d.Next is Stage.Assault or Stage.Siege && o.Messages)
-            world.Post(Words.Woken(army));
+            ClanOwnership.PostToClan(world, targetClan, Words.Woken(army));
         else if (o.Messages && Words.OnChange(from, d, army, look.Town, cmd.Weather, cmd.Way, o.Outcome != RaidOutcome.Vanilla, cmd.Breach,
                      weatherCleared: o.Weather != WeatherCaution.Ignore) is { } line)
-            world.Post(line);
+            ClanOwnership.PostToClan(world, targetClan, line);
 
         cmd.Stage = d.Next;
         cmd.StageSince = world.GameHours;
